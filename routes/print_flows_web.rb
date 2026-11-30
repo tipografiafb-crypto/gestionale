@@ -5,8 +5,7 @@
 class PrintOrchestrator < Sinatra::Base
   # GET /print_flows - List all print flows
   get '/print_flows' do
-    @flows = PrintFlow.includes(event_routes: :automation_flow).order(created_at: :desc)
-    erb :print_flows_list
+    render_print_flows_list
   end
 
   # GET /print_flows/new - New print flow form
@@ -105,13 +104,29 @@ class PrintOrchestrator < Sinatra::Base
 
   # DELETE /print_flows/:id - Delete print flow
   delete '/print_flows/:id' do
-    PrintFlow.destroy(params[:id])
+    flow = PrintFlow.find(params[:id])
+    flow.destroy
     redirect '/print_flows?success=deleted'
+  rescue ActiveRecord::InvalidForeignKey
+    @blocked_flow_name = flow.name
+    @blocking_references = {
+      'Prodotti con questo flusso predefinito' => Product.where(default_print_flow_id: flow.id).count,
+      'Righe d’ordine con questo flusso di prestampa' => OrderItem.where(preprint_print_flow_id: flow.id).count,
+      'Lavori aggregati collegati' => AggregatedJob.where(print_flow_id: flow.id).count,
+      'Esecuzioni di automazione collegate' => AutomationRun.where(print_flow_id: flow.id).count
+    }.select { |_label, count| count.positive? }
+    status 409
+    render_print_flows_list
   rescue ActiveRecord::RecordNotFound
     status 404
   end
 
   private
+
+  def render_print_flows_list
+    @flows = PrintFlow.includes(event_routes: :automation_flow).order(created_at: :desc)
+    erb :print_flows_list
+  end
 
   def save_print_flow_with_events(flow)
     PrintFlow.transaction do

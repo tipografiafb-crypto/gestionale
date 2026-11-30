@@ -3,10 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import RectangleObject
 
-from tools.automation_pdf.cli import barcode_pdf, impose, insert_blank_pages
+from tools.automation_pdf.cli import barcode_pdf, collect_images, impose, impose_images, insert_blank_pages
 
 
 class DuplexImpositionTest(unittest.TestCase):
@@ -704,6 +705,46 @@ class NestingImpositionTest(unittest.TestCase):
                     str(source), str(output),
                     self.config(double_sided_mode="horizontal"),
                 )
+
+
+class PngRollNestingTest(unittest.TestCase):
+    def test_mixed_sizes_are_packed_to_reduce_film_length(self):
+        sizes = [(449, 50), (437, 50), (387, 41), (440, 49), (68, 49),
+                 (440, 49), (405, 49), (180, 40), (448, 48)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = []
+            for index, size in enumerate(sizes, 1):
+                path = root / f"{index}.png"
+                Image.new("RGBA", size).save(path)
+                inputs.append({"path": str(path), "dpi": 25.4, "copies": 3 if index == 9 else 1})
+            source = str(root / "collection.zip")
+            collect_images(source, inputs)
+
+            result = impose_images(source, str(root / "roll.png"), {
+                "sheet_width_mm": 300, "sheet_height_mm": 1250, "output_dpi": 25.4,
+                "gap_x_mm": 2, "gap_y_mm": 2, "rotate": True, "trim_sheet_height": True,
+            })
+
+            self.assertEqual(1, result["sheets"])
+            self.assertEqual(11, result["placed_images"])
+            self.assertEqual(3, sum(piece["image"] == "9.png" for piece in result["placements"]))
+            self.assertLessEqual(result["output_sheet_heights_mm"][0], 900)
+
+    def test_grid_orientation_minimizes_film_for_a_partial_sheet(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "art.png"
+            Image.new("RGBA", (7, 3)).save(source)
+            collection = str(Path(directory) / "copies.zip")
+            collect_images(collection, [{"path": str(source), "dpi": 25.4, "copies": 2}])
+
+            result = impose_images(collection, str(Path(directory) / "roll.png"), {
+                "sheet_width_mm": 10, "sheet_height_mm": 22, "output_dpi": 25.4,
+                "rotate": True, "trim_sheet_height": True,
+            })
+
+            self.assertEqual([6.0], result["output_sheet_heights_mm"])
+            self.assertFalse(any(piece["rotated"] for piece in result["placements"]))
 
 
 class BookletImpositionTest(unittest.TestCase):

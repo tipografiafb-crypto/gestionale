@@ -906,6 +906,7 @@ def _split_free_rectangles(rectangles: list[dict], used: dict) -> list[dict]:
 def _best_nesting_position(
     free_rectangles: list[dict], width: float, height: float,
     gap_x: float, gap_y: float, allow_rotation: bool,
+    *, lowest_end: bool = False,
 ) -> dict | None:
     candidates = []
     orientations = [(width, height, False)]
@@ -919,17 +920,20 @@ def _best_nesting_position(
                 continue
             remaining_width = free["width"] - slot_width
             remaining_height = free["height"] - slot_height
+            score = (
+                min(remaining_width, remaining_height),
+                max(remaining_width, remaining_height),
+                free["y"], free["x"], int(rotated),
+            )
+            if lowest_end:
+                score = (free["y"] + placed_height, free["x"], *score)
             candidates.append({
                 "free_index": free_index,
                 "x": free["x"], "y": free["y"],
                 "width": placed_width, "height": placed_height,
                 "slot_width": slot_width, "slot_height": slot_height,
                 "rotated": rotated,
-                "score": (
-                    min(remaining_width, remaining_height),
-                    max(remaining_width, remaining_height),
-                    free["y"], free["x"], int(rotated),
-                ),
+                "score": score,
             })
     return min(candidates, key=lambda candidate: candidate["score"]) if candidates else None
 
@@ -2545,6 +2549,46 @@ def _validate_pdfx_1a(output_path: str, expected_spots: set[str]) -> dict:
     }
 
 
+def _pack_png_rectangles(items, entries, bin_size, gaps, allow_rotation, *, lowest_end=False):
+    sheets = []
+    for item in items:
+        selected = None
+        for sheet in sheets:
+            candidate = _best_nesting_position(
+                sheet["free"], item["width"], item["height"], *gaps,
+                allow_rotation, lowest_end=lowest_end,
+            )
+            if candidate is None:
+                continue
+            score = candidate["score"]
+            if lowest_end:
+                end = candidate["y"] + candidate["height"]
+                score = (max(0, end - sheet["used_height"]), *score)
+            if selected is None or score < selected[0]:
+                selected = (score, sheet, candidate)
+        if selected is None:
+            sheet = {"placements": [], "used_height": 0, "free": [
+                {"x": 0, "y": 0, "width": bin_size[0], "height": bin_size[1]},
+            ]}
+            candidate = _best_nesting_position(
+                sheet["free"], item["width"], item["height"], *gaps,
+                allow_rotation, lowest_end=lowest_end,
+            )
+            if candidate is None:
+                filename = entries[item["entry_index"]]["filename"]
+                raise ValueError(f"Il PNG {filename} non entra nel foglio")
+            sheets.append(sheet)
+        else:
+            _, sheet, candidate = selected
+        sheet["placements"].append({**item, **candidate})
+        sheet["used_height"] = max(sheet["used_height"], candidate["y"] + candidate["height"])
+        sheet["free"] = _split_free_rectangles(sheet["free"], {
+            "x": candidate["x"], "y": candidate["y"],
+            "width": candidate["slot_width"], "height": candidate["slot_height"],
+        })
+    return sheets
+
+
 def impose_images(input_path: str, output_path: str, config: dict) -> dict:
     """Place PNG artwork on transparent RGBA roll sheets at a fixed DPI."""
     if str(config.get("layout_mode", "nesting")) != "nesting":
@@ -2620,9 +2664,20 @@ def impose_images(input_path: str, output_path: str, config: dict) -> dict:
                 math.floor(bin_width / (width + gap_x)),
                 math.floor(bin_height / (height + gap_y)),
             )
-        placed_width, placed_height, rotated = max(
-            orientations, key=lambda value: math.prod(capacity(value))
-        )
+        def grid_score(orientation):
+            columns, rows = capacity(orientation)
+            slots = columns * rows
+            if not trim_sheet_height:
+                return -slots
+            if not slots:
+                return math.inf
+            full_sheets, remaining = divmod(len(items), slots)
+            _, height, _ = orientation
+            total_rows = full_sheets * rows + math.ceil(remaining / columns)
+            sheet_count = full_sheets + bool(remaining)
+            return total_rows * (height + gap_y) + sheet_count * (margin_top + margin_bottom - gap_y)
+
+        placed_width, placed_height, rotated = min(orientations, key=grid_score)
         columns, rows = capacity((placed_width, placed_height, rotated))
         if columns * rows < 1:
             raise ValueError("Il PNG non entra nell'area utile del foglio")
@@ -2638,36 +2693,26 @@ def impose_images(input_path: str, output_path: str, config: dict) -> dict:
             })
         algorithm = "ordered_equal_size_grid"
     else:
-        for item in items:
-            selected = None
-            for index, sheet in enumerate(sheets):
-                candidate = _best_nesting_position(
-                    sheet["free"], item["width"], item["height"],
-                    gap_x, gap_y, allow_rotation,
-                )
-                if candidate is not None:
-                    candidate["sheet_index"] = index
-                    if selected is None or candidate["score"] < selected["score"]:
-                        selected = candidate
-            if selected is None:
-                sheet = {"placements": [], "free": [
-                    {"x": 0, "y": 0, "width": bin_width, "height": bin_height}
-                ]}
-                sheets.append(sheet)
-                selected = _best_nesting_position(
-                    sheet["free"], item["width"], item["height"],
-                    gap_x, gap_y, allow_rotation,
-                )
-                if selected is None:
-                    raise ValueError(f"Il PNG {entries[item['entry_index']]['filename']} non entra nel foglio")
-                selected["sheet_index"] = len(sheets) - 1
-            sheet = sheets[selected["sheet_index"]]
-            sheet["placements"].append({**item, **selected})
-            sheet["free"] = _split_free_rectangles(sheet["free"], {
-                "x": selected["x"], "y": selected["y"],
-                "width": selected["slot_width"], "height": selected["slot_height"],
-            })
+        packing_args = (entries, (bin_width, bin_height), (gap_x, gap_y), allow_rotation)
+        sheets = _pack_png_rectangles(items, *packing_args)
         algorithm = "maxrects_best_short_side_fit"
+        if trim_sheet_height:
+            def roll_length(layout):
+                return sum(sheet["used_height"] + margin_top + margin_bottom for sheet in layout)
+
+            # Keep the original layout as a candidate and compare complete layouts.
+            orders = [
+                items,
+                sorted(items, key=lambda item: -(item["width"] * item["height"])),
+                sorted(items, key=lambda item: -min(item["width"], item["height"])),
+            ]
+            best_length = roll_length(sheets)
+            for order in orders:
+                candidate = _pack_png_rectangles(order, *packing_args, lowest_end=True)
+                length = roll_length(candidate)
+                if length < best_length:
+                    sheets, best_length = candidate, length
+                    algorithm = "maxrects_minimum_roll_length"
 
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)

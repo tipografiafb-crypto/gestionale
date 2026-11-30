@@ -4,7 +4,20 @@
     <a href="/print_flows/new" class="btn btn-primary">+ Nuovo Flusso</a>
   </div>
 
-  <% if params[:success] %>
+  <% if @blocked_flow_name %>
+    <div class="alert alert-warning alert-dismissible fade show" role="alert">
+      <strong>Impossibile eliminare <%= Rack::Utils.escape_html(@blocked_flow_name) %>.</strong>
+      Il flusso è ancora utilizzato da altri record.
+      <% if @blocking_references.any? %>
+        <ul class="mb-0 mt-2">
+          <% @blocking_references.each do |label, count| %>
+            <li><%= label %> (<%= count %>)</li>
+          <% end %>
+        </ul>
+      <% end %>
+      <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Chiudi"></button>
+    </div>
+  <% elsif params[:success] %>
     <div class="alert alert-success alert-dismissible fade show" role="alert">
       Flusso <strong><%= params[:success].upcase %></strong> con successo!
       <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
