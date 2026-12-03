@@ -7,6 +7,7 @@ from tools.dtf_halftone.engine import (
     _choke_outer_alpha_fringe,
     _dtf_difference_alpha,
     _dtf_difference_tone,
+    _dtf_radius_screen,
     _enforce_min_dot_components,
     _protect_solid_tones,
     _retino_am_coverage,
@@ -281,7 +282,6 @@ class DtfGarmentTransitionTest(unittest.TestCase):
         tone = np.full((32, 32), 0.8, dtype=np.float32)
         round_cfg = HalftoneConfig(dot_shape="round", target_dpi=300, lpi=30, min_dot_px=0)
         holes_cfg = HalftoneConfig(dot_shape="holes", target_dpi=300, lpi=30, min_dot_px=0)
-        from tools.dtf_halftone.engine import _dtf_radius_screen
         mask_round = _dtf_radius_screen(tone, round_cfg)
         mask_holes = _dtf_radius_screen(tone, holes_cfg)
         # For 0.8 tone, holes should be mostly printable with isolated open holes
@@ -291,14 +291,27 @@ class DtfGarmentTransitionTest(unittest.TestCase):
         self.assertTrue(set(np.unique(mask_holes)).issubset({0.0, 1.0}))
 
     def test_jitter_introduces_micro_dispersion(self):
-        from tools.dtf_halftone.engine import _dtf_radius_screen
         tone = np.full((64, 64), 0.5, dtype=np.float32)
         cfg_no_jitter = HalftoneConfig(target_dpi=300, lpi=30, jitter=0.0)
         cfg_jitter = HalftoneConfig(target_dpi=300, lpi=30, jitter=0.3)
         m0 = _dtf_radius_screen(tone, cfg_no_jitter)
         m1 = _dtf_radius_screen(tone, cfg_jitter)
         self.assertFalse(np.array_equal(m0, m1))
-        # Mean coverage with jitter should remain close to unjittered coverage
+
+    def test_radius_screen_preserves_full_and_zero_coverage(self):
+        tone = np.full((64, 64), 0.5, dtype=np.float32)
+        tone[:24] = 1.0
+        tone[-24:] = 0.0
+
+        for shape in ("circle", "round", "holes", "line", "ellipse", "euclid"):
+            for jitter in (0.0, 0.25):
+                with self.subTest(shape=shape, jitter=jitter):
+                    config = HalftoneConfig(target_dpi=300, lpi=30, dot_shape=shape, jitter=jitter)
+                    mask = _dtf_radius_screen(tone, config)
+                    self.assertTrue(np.all(mask[:24] == 1.0))
+                    self.assertTrue(np.all(mask[-24:] == 0.0))
+                    self.assertEqual(set(np.unique(mask[24:-24])), {0.0, 1.0})
+
     def test_knockout_thresholds_control_black_garment_fade(self):
         from tools.dtf_halftone.engine import _dtf_difference_tone
         # Dark gradient from 0 to 50 in RGB (scale 0-1)

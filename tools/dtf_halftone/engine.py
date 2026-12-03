@@ -427,38 +427,24 @@ def _dtf_radius_screen(tone: np.ndarray, config: HalftoneConfig) -> np.ndarray:
 
     if config.dot_shape in {"circle", "round"}:
         threshold = _retino_am_spot_threshold(local_x, local_y, "round")
-        if config.jitter > 0:
-            threshold = np.clip(threshold + jitter_offset, 0.0, 1.0)
-        inside = (printable_tone > threshold).astype(np.float32)
-        return np.where(tone <= 0, 0.0, inside)
-
-    if config.dot_shape == "holes":
+    elif config.dot_shape == "holes":
         # Inverted round: holes in solid ink field (Fiery Digital Factory Holes mode)
         threshold = 1.0 - _retino_am_spot_threshold(local_x, local_y, "round")
-        if config.jitter > 0:
-            threshold = np.clip(threshold + jitter_offset, 0.0, 1.0)
-        inside = (printable_tone > threshold).astype(np.float32)
-        return np.where(tone <= 0, 0.0, inside)
-
-    if config.dot_shape == "line":
+    elif config.dot_shape == "line":
         threshold = np.abs(local_y)
-        if config.jitter > 0:
-            threshold = np.clip(threshold + jitter_offset, 0.0, 1.0)
-        inside = (printable_tone > threshold).astype(np.float32)
-        return np.where(tone <= 0, 0.0, inside)
-
-    if config.dot_shape == "ellipse":
+    elif config.dot_shape == "ellipse":
         threshold = _retino_am_spot_threshold(local_x, local_y, "ellipse")
-        if config.jitter > 0:
-            threshold = np.clip(threshold + jitter_offset, 0.0, 1.0)
-        inside = (printable_tone > threshold).astype(np.float32)
-        return np.where(tone <= 0, 0.0, inside)
+    else:
+        radius = np.sqrt(printable_tone / math.pi) * cell_px
+        local_x_px = local_x * (cell_px / 2.0)
+        local_y_px = local_y * (cell_px / 2.0)
+        inside = (local_x_px * local_x_px + local_y_px * local_y_px) <= (radius * radius)
+        return ((tone >= 1.0) | ((tone > 0.0) & inside)).astype(np.float32)
 
-    radius = np.sqrt(printable_tone / math.pi) * cell_px
-    local_x_px = local_x * (cell_px / 2.0)
-    local_y_px = local_y * (cell_px / 2.0)
-    inside = ((local_x_px * local_x_px + local_y_px * local_y_px) <= (radius * radius)).astype(np.float32)
-    return np.where(tone <= 0, 0.0, inside)
+    if config.jitter > 0:
+        threshold = np.clip(threshold + jitter_offset, 0.0, 1.0)
+    # Match the preview: full coverage stays solid even at a threshold of 1.
+    return ((tone >= 1.0) | ((tone > 0.0) & (printable_tone > threshold))).astype(np.float32)
 
 
 def _apply_mask_levels(value: np.ndarray, config: HalftoneConfig) -> np.ndarray:
